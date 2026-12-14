@@ -3,3 +3,7 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+/include/telemetry_config.h
+/receiver/.venv/
+/receiver/__pycache__/
+/receiver/readings.sqlite3*
