@@ -21,11 +21,11 @@ If creating the virtual environment reports that `venv` is missing, install
 address in the next command:
 
 ```sh
-.venv/bin/waitress-serve --listen=192.168.1.50:8080 app:app
+.venv/bin/waitress-serve --listen=192.168.0.214:8080 app:app
 ```
 
 Leave the receiver running while collecting data. From any browser on the same
-network, open `http://192.168.1.50:8080/` using your Pi's address. The dashboard starts
+network, open `http://192.168.0.214:8080/` using your Pi's address. The dashboard starts
 empty and refreshes every 30 seconds. The receiver creates `receiver/readings.sqlite3`
 and keeps its historical rows across restarts. A DHCP reservation on your router can
 keep the Pi's address stable.

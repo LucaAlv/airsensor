@@ -233,6 +233,30 @@ void printMeasurements() {
 // Raspberry Pi telemetry
 // =============================
 
+// Wi-Fi events distinguish joining the access point from obtaining an IP.
+// The disconnect reason comes from the driver. Remember the last reason on
+// the event task so repeated retries with the same failure log only once.
+void logWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+    static int lastDisconnectReason = -1;
+
+    switch (event) {
+        case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+            lastDisconnectReason = -1;
+            Serial.println("Telemetry: joined Wi-Fi access point, waiting for IP");
+            break;
+        case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
+            int reason = info.wifi_sta_disconnected.reason;
+            if (reason != lastDisconnectReason) {
+                lastDisconnectReason = reason;
+                Serial.printf("Telemetry: Wi-Fi disconnected (reason %d)\n", reason);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 // Format a finite sensor value with two decimal places. JSON has no numeric
 // representation for NaN or infinity, so encode a missing reading as null.
 // This lets the Pi store the SCD40 readings even when the DHT read failed.
@@ -325,9 +349,12 @@ void setup() {
     // connects in the background and can reconnect after a drop while setup
     // and sensor sampling continue.
     if (WIFI_SSID[0] && TELEMETRY_URL[0]) {
+        WiFi.onEvent(logWiFiEvent);
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
-        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        if (WiFi.begin(WIFI_SSID, WIFI_PASSWORD) == WL_CONNECT_FAILED) {
+            Serial.println("Telemetry: could not start the Wi-Fi connection");
+        }
     }
 
     // Start the shared I2C bus on the configured GPIOs and set the bus clock.
