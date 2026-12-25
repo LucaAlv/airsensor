@@ -1,5 +1,5 @@
-// This air monitor reads CO2, temperature, and humidity, then shows the latest
-// sample on the OLED and in the Serial Monitor. When Wi-Fi is configured, it
+// This air monitor reads CO2, temperature, humidity, and particulate matter, then
+// shows the latest sample on the OLED and in the Serial Monitor. When Wi-Fi is configured, it
 // also sends a sample to the Raspberry Pi about every 30 seconds.
 
 // Arduino provides the board APIs, including Serial, delay(), and millis().
@@ -13,9 +13,14 @@
 // Each sensor has its own driver. WiFi joins the home network, and HTTPClient
 // sends measurements to the Pi's HTTP endpoint over that connection.
 #include <SensirionI2cScd4x.h>
-#include <DHT.h>
+#include <SensirionI2cSht4x.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+
+// These two headers have no Arduino dependencies, so test/ can check them on
+// the development computer.
+#include "pms5003.h"
+#include "telemetry_payload.h"
 
 // telemetry_config.h is a local copy of telemetry_config.example.h and is
 // ignored by Git because it contains Wi-Fi credentials. If the file is absent,
@@ -32,7 +37,7 @@ constexpr char TELEMETRY_URL[] = "";
 // Hardware configuration
 // =============================
 
-// The OLED and SCD40 share the ESP32's two I2C wires. SDA carries data and
+// The OLED, SCD40, and SHT41 share the ESP32's two I2C wires. SDA carries data and
 // SCL carries the clock that synchronizes each transfer.
 #define SDA_PIN 21
 #define SCL_PIN 22
@@ -44,21 +49,28 @@ constexpr char TELEMETRY_URL[] = "";
 #define OLED_ADDRESS 0x3C
 #define OLED_RESET -1
 
-// The OLED uses address 0x3C and the SCD40 uses 0x62, so the ESP32 can select
-// either device over the same pair of wires.
+// Each I2C device has its own address (the OLED uses 0x3C), so the ESP32 can
+// select any of them over the same pair of wires.
 #define SCD40_ADDRESS 0x62
+#define SHT41_ADDRESS 0x44
 
-// The DHT sensor uses its own data pin. DHT_TYPE tells the library how to
-// decode that sensor's readings. This build selects DHT11, although the
-// existing Serial Monitor label says "DHT22".
-#define DHT_PIN 4
-#define DHT_TYPE DHT11
+// The PMS5003 sends its readings over a serial port. PMS_RX_PIN receives from
+// the sensor's TX wire. PMS_TX_PIN goes to its RX wire, which is unused for now.
+// The sensor needs 5 V power for its fan, but its data lines are 3.3 V.
+#define PMS_RX_PIN 16
+#define PMS_TX_PIN 17
+
+// The PMS5003 needs about 30 seconds of airflow before its values are stable.
+// After that it reports at least every few seconds, so a longer silence means
+// it is disconnected or failing.
+constexpr unsigned long PMS_WARM_UP_MS = 30000;
+constexpr unsigned long PMS_TIMEOUT_MS = 10000;
 
 // =============================
 // Device instances
 // =============================
 
-// The display driver uses the same Wire object as the SCD40. The final two
+// The display driver uses the same Wire object as the I2C sensors. The final two
 // arguments set I2C to 100 kHz both during OLED transfers and afterward.
 Adafruit_SSD1306 display(
     SCREEN_WIDTH,
@@ -71,23 +83,23 @@ Adafruit_SSD1306 display(
 
 // These driver objects are configured in setup() and reused for every sample.
 SensirionI2cScd4x scd40;
-DHT dht(DHT_PIN, DHT_TYPE);
+SensirionI2cSht4x sht41;
+Pms5003Decoder pmsDecoder;
 
 // =============================
 // Measurement variables
 // =============================
 
-// These variables hold the latest readings for the display, serial output,
-// and upload functions. CO2 is an unsigned 16-bit value in parts per million.
-// Both sensors report temperature in degrees Celsius and relative humidity
-// as a percentage. A DHT read failure can produce NaN (not a number).
-uint16_t co2 = 0;
+// The latest readings for the display, serial output, and upload functions.
+// CO2 is in parts per million, temperature in degrees Celsius, humidity in
+// percent, and particles in micrograms per cubic metre.
+Sample sample;
 
-float scdTemperature = 0;
-float scdHumidity = 0;
-
-float dhtTemperature = 0;
-float dhtHumidity = 0;
+// The most recent PMS5003 frame and when it arrived. readParticles() decides
+// whether it is recent enough to become part of the sample.
+ParticleReading latestParticles = {};
+unsigned long latestParticlesAt = 0;
+bool particlesReceived = false;
 
 // =============================
 // CO2 classification
@@ -135,7 +147,7 @@ void updateDisplay() {
     display.setCursor(0, 0);
     display.print("AIR MONITOR");
 
-    const char* quality = getAirQuality(co2);
+    const char* quality = getAirQuality(sample.co2);
 
     // At text size 1, each character in the default font occupies 6 pixels
     // including spacing. Subtract the label's width from the screen width.
@@ -152,7 +164,7 @@ void updateDisplay() {
     // the unit so it fits alongside the number.
     display.setTextSize(3);
     display.setCursor(0, 12);
-    display.print(co2);
+    display.print(sample.co2);
 
     display.setTextSize(1);
     display.setCursor(104, 26);
@@ -161,7 +173,7 @@ void updateDisplay() {
     // Translate 400–2000 ppm into a bar width of 0–124 pixels. The extra space
     // inside the 128-pixel outline provides a margin on either side. Clamp
     // values outside the displayed range so the fill stays within the frame.
-    int barWidth = map(co2, 400, 2000, 0, 124);
+    int barWidth = map(sample.co2, 400, 2000, 0, 124);
     barWidth = constrain(barWidth, 0, 124);
 
     display.drawRect(
@@ -172,27 +184,27 @@ void updateDisplay() {
         2, 40, barWidth, 3, SSD1306_WHITE
     );
 
-    // Place the SCD40 temperature and humidity below the bar. The format
-    // prints one decimal place and uses %% to display a literal percent sign.
+    // Place the SHT41 temperature and humidity below the bar. It is more
+    // accurate than the SCD40, whose own values still go to serial and the Pi.
+    // The format prints one decimal place and uses %% for a literal percent sign.
     display.setCursor(0, 47);
-    display.printf(
-        "SCD: %.1fC %.1f%%",
-        scdTemperature,
-        scdHumidity
-    );
-
-    // Put the second sensor on the bottom row. If either DHT reading failed,
-    // use an error message for that row while still showing the SCD40 data.
-    display.setCursor(0, 56);
-
-    if (isnan(dhtTemperature) || isnan(dhtHumidity)) {
-        display.print("DHT: Read error");
+    if (isnan(sample.shtTemperature) || isnan(sample.shtHumidity)) {
+        display.print("SHT41: Read error");
     } else {
         display.printf(
-            "DHT: %.1fC %.1f%%",
-            dhtTemperature,
-            dhtHumidity
+            "%.1fC  %.1f%% RH",
+            sample.shtTemperature,
+            sample.shtHumidity
         );
+    }
+
+    // Put fine particles on the bottom row. Dashes cover both the warm-up
+    // period and a sensor that has stopped reporting.
+    display.setCursor(0, 56);
+    if (sample.hasParticles) {
+        display.printf("PM2.5: %u ug/m3", sample.particles.pm2_5);
+    } else {
+        display.print("PM2.5: --");
     }
 
     // Send the completed frame to the OLED in one update.
@@ -209,23 +221,34 @@ void updateDisplay() {
 void printMeasurements() {
     Serial.println("-------------------------");
 
-    Serial.printf("CO2: %u ppm\n", co2);
+    Serial.printf("CO2: %u ppm\n", sample.co2);
 
     Serial.printf(
         "SCD40: %.2f C | %.2f %% RH\n",
-        scdTemperature,
-        scdHumidity
+        sample.scdTemperature,
+        sample.scdHumidity
     );
 
     Serial.printf(
-        "DHT22: %.2f C | %.2f %% RH\n",
-        dhtTemperature,
-        dhtHumidity
+        "SHT41: %.2f C | %.2f %% RH\n",
+        sample.shtTemperature,
+        sample.shtHumidity
     );
+
+    if (sample.hasParticles) {
+        Serial.printf(
+            "PMS5003: PM1.0 %u | PM2.5 %u | PM10 %u ug/m3\n",
+            sample.particles.pm1_0,
+            sample.particles.pm2_5,
+            sample.particles.pm10
+        );
+    } else {
+        Serial.println("PMS5003: warming up or not responding");
+    }
 
     Serial.printf(
         "Ventilation: %s\n",
-        getAirQuality(co2)
+        getAirQuality(sample.co2)
     );
 }
 
@@ -255,13 +278,6 @@ void logWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
         default:
             break;
     }
-}
-
-// Format a finite sensor value with two decimal places. JSON has no numeric
-// representation for NaN or infinity, so encode a missing reading as null.
-// This lets the Pi store the SCD40 readings even when the DHT read failed.
-String jsonNumber(float value) {
-    return isfinite(value) ? String(value, 2) : String("null");
 }
 
 void uploadMeasurements() {
@@ -298,22 +314,11 @@ void uploadMeasurements() {
     // Send the latest sample as a single JSON object. The field names match
     // the receiver's API and include the unit of each measurement. The Pi
     // adds the timestamp when it saves the reading.
-    char payload[192];
-    int length = snprintf(
-        payload,
-        sizeof(payload),
-        "{\"co2_ppm\":%u,\"scd_temperature_c\":%s,\"scd_humidity_pct\":%s,"
-        "\"dht_temperature_c\":%s,\"dht_humidity_pct\":%s}",
-        static_cast<unsigned>(co2),
-        jsonNumber(scdTemperature).c_str(),
-        jsonNumber(scdHumidity).c_str(),
-        jsonNumber(dhtTemperature).c_str(),
-        jsonNumber(dhtHumidity).c_str()
-    );
-    // snprintf reports the length it wanted to write, excluding the final
-    // null byte. Reject errors and lengths at least as large as the buffer
-    // so only complete JSON strings reach the receiver.
-    if (length < 0 || static_cast<size_t>(length) >= sizeof(payload)) return;
+    char payload[256];
+    if (!formatPayload(sample, payload, sizeof(payload))) {
+        Serial.println("Telemetry: reading does not fit in the upload buffer");
+        return;
+    }
 
     // WiFiClient provides the network connection and HTTPClient uses it to
     // send a POST to the URL from telemetry_config.h.
@@ -334,6 +339,30 @@ void uploadMeasurements() {
     // The receiver sends HTTP 201 once it has saved the sample. A failed
     // upload leaves a gap in the history. The next attempt sends a fresh sample.
     Serial.printf("Telemetry: %s (%d)\n", status == 201 ? "saved" : "upload failed", status);
+}
+
+// =============================
+// Particle sensor
+// =============================
+
+// Decode everything the PMS5003 has sent since the last call, keeping only the
+// newest frame, then update the sample. A missing or silent sensor leaves the
+// rest of the monitor working.
+void readParticles() {
+    while (Serial2.available()) {
+        if (pmsDecoder.feed(Serial2.read(), latestParticles)) {
+            latestParticlesAt = millis();
+            particlesReceived = true;
+        }
+    }
+
+    unsigned long now = millis();
+    static bool warmedUp = false;
+    if (now >= PMS_WARM_UP_MS) warmedUp = true;
+
+    sample.hasParticles = warmedUp && particlesReceived &&
+        now - latestParticlesAt < PMS_TIMEOUT_MS;
+    sample.particles = latestParticles;
 }
 
 // =============================
@@ -378,13 +407,18 @@ void setup() {
 
     showMessage("Starting air monitor...");
 
-    // Prepare the GPIO used by the configured DHT sensor.
-    dht.begin();
-
-    // Attach the SCD40 driver to the shared I2C bus at the sensor's address.
+    // Attach the I2C sensor drivers to the shared bus. The SHT41 measures on
+    // request, so it needs no further setup.
     scd40.begin(Wire, SCD40_ADDRESS);
+    sht41.begin(Wire, SHT41_ADDRESS);
 
-    // The sensor may still be measuring if the ESP32 reset while the sensor
+    // The PMS5003 streams a 32-byte frame up to five times a second without
+    // being asked. The default 256-byte buffer would overflow while loop()
+    // waits for the SCD40, so make room for several seconds of frames.
+    Serial2.setRxBufferSize(2048);
+    Serial2.begin(9600, SERIAL_8N1, PMS_RX_PIN, PMS_TX_PIN);
+
+    // The SCD40 may still be measuring if the ESP32 reset while the sensor
     // remained powered. Ask it to return to idle before starting a new
     // periodic measurement session, which produces a sample about every 5 seconds.
     scd40.stopPeriodicMeasurement();
@@ -437,27 +471,35 @@ void loop() {
         return;
     }
 
-    // One read fills all three SCD40 variables for the same sample.
+    // One read fills all three SCD40 values for the same sample.
     error = scd40.readMeasurement(
-        co2,
-        scdTemperature,
-        scdHumidity
+        sample.co2,
+        sample.scdTemperature,
+        sample.scdHumidity
     );
 
     // Skip this sample if the driver reports an error or the CO2 value is
     // zero. Show the read error on the OLED and let the next pass try again.
-    if (error != 0 || co2 == 0) {
+    if (error != 0 || sample.co2 == 0) {
         Serial.println("Invalid SCD40 measurement");
         showMessage("SCD40 read error");
         delay(1000);
         return;
     }
 
-    // Read the second sensor for comparison. These back-to-back library
-    // calls normally use the same DHT sample. The output functions handle
-    // missing DHT values and can still display or send valid SCD40 readings.
-    dhtTemperature = dht.readTemperature();
-    dhtHumidity = dht.readHumidity();
+    // Read the other sensors. If the SHT41 fails, mark its values as missing so
+    // the output functions can still display and send everything else.
+    error = sht41.measureHighPrecision(
+        sample.shtTemperature,
+        sample.shtHumidity
+    );
+    if (error != 0) {
+        Serial.printf("SHT41 error: %d\n", error);
+        sample.shtTemperature = NAN;
+        sample.shtHumidity = NAN;
+    }
+
+    readParticles();
 
     // Refresh the OLED and Serial Monitor for every valid sample. The
     // upload function applies its own Wi-Fi and timing checks.

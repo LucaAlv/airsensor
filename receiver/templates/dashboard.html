@@ -37,7 +37,7 @@
         #status { margin: 6px 0 0; color: #455d53; }
         .charts {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
             gap: 14px;
         }
         article {
@@ -63,7 +63,7 @@
             vertical-align: middle;
             border-top: 3px solid #08795b;
         }
-        .legend .dht::before { border-top: 3px dashed #634fa2; }
+        .legend .secondary::before { border-top: 3px dashed #634fa2; }
         canvas { display: block; width: 100%; height: 190px; margin-top: 14px; }
         @media (max-width: 500px) { main { padding: 30px 16px; } }
     </style>
@@ -94,14 +94,20 @@
             <article id="temperature">
                 <h2>Temperature</h2>
                 <p class="reading">—</p>
-                <div class="legend"><span>SCD40</span><span class="dht">DHT</span></div>
+                <div class="legend"><span>SHT41</span><span class="secondary">SCD40</span></div>
                 <canvas role="img" aria-label="Temperature over time in degrees Celsius"></canvas>
             </article>
             <article id="humidity">
                 <h2>Relative humidity</h2>
                 <p class="reading">—</p>
-                <div class="legend"><span>SCD40</span><span class="dht">DHT</span></div>
+                <div class="legend"><span>SHT41</span><span class="secondary">SCD40</span></div>
                 <canvas role="img" aria-label="Relative humidity over time in percent"></canvas>
+            </article>
+            <article id="particles">
+                <h2>PM2.5 particles</h2>
+                <p class="reading">—</p>
+                <div class="legend"><span>PM2.5</span><span class="secondary">PM10</span></div>
+                <canvas role="img" aria-label="PM2.5 and PM10 over time in micrograms per cubic metre"></canvas>
             </article>
         </section>
     </main>
