@@ -497,6 +497,8 @@ void loop() {
         Serial.printf("SHT41 error: %d\n", error);
         sample.shtTemperature = NAN;
         sample.shtHumidity = NAN;
+    } else {
+        sample.shtHumidity = limitHumidity(sample.shtHumidity);
     }
 
     readParticles();

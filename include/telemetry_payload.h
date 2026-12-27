@@ -19,6 +19,15 @@ struct Sample {
     ParticleReading particles = {};
 };
 
+// The SHT41's conversion formula covers -6 to 119 % so that sensor tolerance is
+// not hidden near the ends of the range. Limit it to what is physically possible,
+// because the receiver rejects a whole reading if its humidity is outside 0-100 %.
+inline float limitHumidity(float humidity) {
+    if (humidity < 0.0f) return 0.0f;
+    if (humidity > 100.0f) return 100.0f;
+    return humidity;
+}
+
 // One JSON number, or null for a missing value because JSON cannot express NaN.
 struct JsonNumber {
     char text[16];

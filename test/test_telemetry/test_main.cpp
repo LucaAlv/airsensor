@@ -50,10 +50,22 @@ void test_refuses_to_send_truncated_json() {
     TEST_ASSERT_FALSE(formatPayload(completeSample(), payload, sizeof(payload)));
 }
 
+void test_limits_humidity_above_saturation_to_100_percent() {
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, limitHumidity(100.05f));
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, limitHumidity(119.0f));
+}
+
+void test_limits_humidity_below_zero_to_0_percent() {
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, limitHumidity(-0.28f));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, limitHumidity(-6.0f));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_sends_every_sensor_in_the_receivers_format);
     RUN_TEST(test_sends_null_for_sensors_that_failed);
     RUN_TEST(test_refuses_to_send_truncated_json);
+    RUN_TEST(test_limits_humidity_above_saturation_to_100_percent);
+    RUN_TEST(test_limits_humidity_below_zero_to_0_percent);
     return UNITY_END();
 }
