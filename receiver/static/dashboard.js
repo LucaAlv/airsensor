@@ -9,17 +9,25 @@ const charts = [
     { id: "co2", fields: ["co2_ppm"], unit: " ppm", decimals: 0, minSpan: 100 },
     {
         id: "temperature",
-        fields: ["scd_temperature_c", "dht_temperature_c"],
+        fields: ["sht_temperature_c", "scd_temperature_c"],
         unit: " °C",
         decimals: 1,
         minSpan: 2,
     },
     {
         id: "humidity",
-        fields: ["scd_humidity_pct", "dht_humidity_pct"],
+        fields: ["sht_humidity_pct", "scd_humidity_pct"],
         unit: "%",
         decimals: 1,
         minSpan: 5,
+    },
+    {
+        id: "particles",
+        fields: ["pm2_5_ug_m3", "pm10_ug_m3"],
+        unit: " µg/m³",
+        decimals: 0,
+        minSpan: 12,
+        floor: 0,
     },
 ];
 
@@ -39,8 +47,10 @@ function drawChart(chart, data) {
     context.font = "11px system-ui, sans-serif";
 
     const latest = data.readings[data.readings.length - 1];
-    card.querySelector(".reading").textContent = latest
-        ? latest[chart.fields[0]].toFixed(chart.decimals) + chart.unit
+    // Show the main sensor, or the next one if it did not report this time.
+    const headline = latest && chart.fields.map(field => latest[field]).find(Number.isFinite);
+    card.querySelector(".reading").textContent = Number.isFinite(headline)
+        ? headline.toFixed(chart.decimals) + chart.unit
         : "—";
 
     const values = data.readings.flatMap(reading =>
@@ -57,19 +67,20 @@ function drawChart(chart, data) {
     const maximum = Math.max(...values);
     const center = (minimum + maximum) / 2;
     const span = Math.max((maximum - minimum) * 1.15, chart.minSpan);
+    const lowest = Math.max(center - span / 2, chart.floor ?? -Infinity);
     const left = 44;
     const right = width - 18;
     const top = 10;
     const bottom = height - 23;
     const x = time => left + (time - data.start) / (data.end - data.start) * (right - left);
-    const y = value => bottom - (value - center + span / 2) / span * (bottom - top);
+    const y = value => bottom - (value - lowest) / span * (bottom - top);
 
     context.textBaseline = "middle";
     context.textAlign = "right";
     context.fillStyle = "#455d53";
     context.strokeStyle = "#dce6df";
     for (let tick = 0; tick <= 4; tick++) {
-        const value = center + span * (tick / 4 - 0.5);
+        const value = lowest + span * tick / 4;
         const line = y(value);
         context.fillText(value.toFixed(chart.decimals), left - 6, line);
         context.beginPath();
